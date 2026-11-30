@@ -1,4 +1,20 @@
-# Job Application
+# Job Search Automation Platform
+
+**Live demo:** https://job-application-orcin-zeta.vercel.app  ·  **Stack:** Python · FastAPI · SQLAlchemy · PostgreSQL · React · Playwright · Vercel (serverless + cron)
+
+An end-to-end platform that turns hours of daily job searching into a 10-minute review:
+
+- **Collects** new jobs every night from 75+ company career APIs (Workday, Greenhouse, Lever, Ashby…) and remote boards, with de-duplication and closed-job detection
+- **Scores** each job against the candidate's CV — skills, seniority, language and visa requirements — and explains the recommendation
+- **Writes** a tailored cover letter per job from real CV facts only, and exports a standard EU-format CV
+- **Applies**: a Playwright bot fills application forms, uploads documents and records the result
+- **Tracks** applications (table, board, calendar), interviews, deadlines and recruiter contacts
+
+**Engineering highlights:** JWT auth, PostgreSQL on Supabase with connection pooling, scheduled scraping via Vercel cron, source-health monitoring, pytest test suite.
+
+---
+
+## Overview
 
 Finds software and industrial jobs in Germany by your keywords (official job APIs of 75+ company career sites, incl.
 Workday and Amazon, plus public job feeds, and remote-in-Europe boards: Himalayas, We Work Remotely, workremotely.eu,
@@ -13,7 +29,7 @@ OpenJobsEU, RemoteBoard), saves every job description, scores each job against y
 ```bash
 ./start.sh          # backend on 8001 + frontend on 5001; Ctrl+C stops both
 ```
-Open **http://localhost:5001** and log in with username `arpita`, password `JobHunt@2026` (change both in `.env`).
+Open **http://localhost:5001** and log in with the `MASTER_USERNAME` / `MASTER_PASSWORD` you set in `.env`.
 
 Backend only: `cd backend && source venv/bin/activate && python -m uvicorn app.main:app --reload --port 8001`.
 Don't use plain `uvicorn …`; it may use the system Python and crash with `No module named 'sqlalchemy'`.
