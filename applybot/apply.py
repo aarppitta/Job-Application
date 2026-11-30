@@ -123,9 +123,16 @@ def off_profile_jd(job: dict) -> str | None:
     return None
 
 
+# AI titles she now targets (30 Nov): AI automation and industrial/edge AI, i.e. automation + factory data with AI on top.
+# Pure ML/LLM research or "ML Engineer" titles stay skipped.
+AI_SHE_TARGETS = r"\b(automation|industrial|manufacturing|factory|iiot|iot|edge|machine vision|computer vision|predictive maintenance|industry 4\.0)\b"
+
+
 def off_profile(title: str) -> str | None:
     for why, rx in OFF_PROFILE:
         if re.search(rx, title or "", re.I):
+            if why == "AI/ML-heavy" and re.search(AI_SHE_TARGETS, title or "", re.I):
+                continue
             return why
     return None
 
