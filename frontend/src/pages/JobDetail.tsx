@@ -2,7 +2,7 @@
 import {
   ArrowLeft, Brain, CalendarDays, CircleCheck, ClipboardCheck, Code, Download, ExternalLink, FileText, Gauge, Globe2,
   GraduationCap, Info, Lightbulb, Link2, Mail, MapPin, MessageSquare, Mic, PenLine, Plus, RefreshCw, Send, ShieldAlert,
-  Sparkles, Telescope, Trash2, TriangleAlert, UserPlus, Users,
+  Search, Sparkles, Telescope, Trash2, TriangleAlert, UserPlus, Users,
 } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router-dom";
@@ -456,6 +456,7 @@ function OutreachTab({ a, jobId, onChange }: { a: any; jobId: string; onChange: 
   const [adding, setAdding] = useState(false);
   const [open, setOpen] = useState<{ id: number; msg: any } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [finding, setFinding] = useState<number | null>(null);
 
   async function patch(contactId: number, body: object) {
     try { await api(`/api/contacts/${contactId}`, { method: "PATCH", body }); onChange(); } catch (e) { setError((e as Error).message); }
@@ -491,6 +492,8 @@ function OutreachTab({ a, jobId, onChange }: { a: any; jobId: string; onChange: 
         </Card>
       </div>
 
+      <FindPeople jobId={jobId} full={a.contacts.length >= 3} onChange={onChange} />
+
       <Card title="People for this job" subtitle={`${a.contacts.length}/3 · ranked by tier`} icon={UserPlus}
         right={a.contacts.length < 3 && <Button icon={adding ? undefined : Plus} onClick={() => setAdding(!adding)}>{adding ? "Cancel" : "Add person"}</Button>}>
         {adding && <ContactForm jobId={jobId} onSaved={() => { setAdding(false); onChange(); }} />}
@@ -507,11 +510,17 @@ function OutreachTab({ a, jobId, onChange }: { a: any; jobId: string; onChange: 
                     <p className="text-xs text-muted">Tier {c.tier} · {c.kind_label}{c.relevance ? ` · ${c.relevance}` : ""} · {c.confidence} confidence</p>
                     <div className="mt-1 flex flex-wrap gap-3 text-xs">
                       {c.linkedin_url && <a href={c.linkedin_url} target="_blank" rel="noreferrer" className="text-primary hover:underline">LinkedIn ↗</a>}
-                      {c.email && <span className="inline-flex items-center gap-1"><Mail className="size-3" />{c.email}</span>}
+                      {c.email && <span className="inline-flex items-center gap-1"><Mail className="size-3" />{c.email}{c.email_status ? <span className="text-muted">({c.email_status})</span> : null}</span>}
                       {c.source_url && <a href={c.source_url} target="_blank" rel="noreferrer" className="text-muted hover:underline">where found ↗</a>}
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
+                    {!c.email && <Button icon={Mail} loading={finding === c.id} title="Uses 1 free credit, only if an email is found"
+                      onClick={async () => {
+                        setFinding(c.id); setError(null);
+                        try { await api(`/api/contacts/${c.id}/find-email`, { body: {} }); onChange(); } catch (e) { setError((e as Error).message); }
+                        setFinding(null);
+                      }}>Find email</Button>}
                     {c.contacted_at ? <Pill className="bg-pending-bg text-pending">Contacted {formatDate(c.contacted_at)}</Pill>
                       : <Button onClick={() => patch(c.id, { contacted: true })}>Mark contacted</Button>}
                     {c.contacted_at && (c.replied_at ? <Pill className="bg-ok-bg text-ok">Replied</Pill> : <Button onClick={() => patch(c.id, { replied: true })}>Mark replied</Button>)}
@@ -527,6 +536,75 @@ function OutreachTab({ a, jobId, onChange }: { a: any; jobId: string; onChange: 
         )}
       </Card>
     </div>
+  );
+}
+
+function FindPeople({ jobId, full, onChange }: { jobId: string; full: boolean; onChange: () => void }) {
+  const status = useFetch<any>("/api/contact-finder/status");
+  const [domain, setDomain] = useState("");
+  const [res, setRes] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  const [saving, setSaving] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  async function search() {
+    setBusy(true); setError(null);
+    try { const r = await api(`/api/jobs/${jobId}/find-people`, { body: { domain: domain || null } }); setRes(r); if (r.domain && !domain) setDomain(r.domain); }
+    catch (e) { setError((e as Error).message); }
+    setBusy(false);
+  }
+  async function add(p: any) {
+    setSaving(p.name + p.role); setError(null);
+    try {
+      await api(`/api/jobs/${jobId}/contacts`, { body: {
+        name: p.name, role: p.role || "Employee", kind: p.kind, linkedin_url: p.linkedin_url, email: p.email, email_status: p.email_status,
+        provider: p.provider, provider_id: p.provider_id, confidence: p.email ? "High" : "Medium",
+        relevance: `Found with ${p.provider}${res?.domain ? ` at ${res.domain}` : ""}`,
+      } });
+      onChange();
+    } catch (e) { setError((e as Error).message); }
+    setSaving(null);
+  }
+
+  const ready = status.data?.any;
+  return (
+    <Card title="Find people automatically" icon={Search}
+      subtitle={ready ? `Free tiers: ${["apollo", "hunter", "prospeo"].filter((k) => status.data[k]).join(" → ")}` : "Apollo / Hunter / Prospeo (free)"}>
+      {status.data && !ready ? (
+        <p className="text-sm text-muted">Not set up yet. Make free accounts at apollo.io and hunter.io (email sign-up), then add
+          <code className="mx-1">APOLLO_API_KEY</code> and <code className="mx-1">HUNTER_API_KEY</code> in Vercel → Settings → Environment Variables and redeploy.</p>
+      ) : (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-end gap-2">
+            <Field label="Company website (guessed if empty)"><input className={inputClass} placeholder="company.com" value={domain} onChange={(e) => setDomain(e.target.value)} /></Field>
+            <Button kind="primary" icon={Search} loading={busy} onClick={search}>Find people</Button>
+          </div>
+          <p className="text-xs text-muted">Searching is free on Apollo (1 credit on Hunter). Emails are looked up only when you click "Find email" on a saved person. No phone numbers.</p>
+          <ErrorText error={error} />
+          {res?.errors?.length > 0 && <ul className="text-xs text-warn">{res.errors.map((e: string) => <li key={e}>{e}</li>)}</ul>}
+          {res && !res.people.length && <p className="text-sm text-muted">No one found{res.domain ? ` at ${res.domain}` : ""}. Try the company's exact website, or use the search links above.</p>}
+          {res?.people?.length > 0 && (
+            <ul className="divide-y divide-line">
+              {res.people.map((p: any) => (
+                <li key={p.name + p.role} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                  <div className="min-w-0 text-sm">
+                    <b>{p.name}</b> <span className="text-muted">· {p.role || "—"}</span>
+                    <span className="ml-2 text-xs text-muted">{KINDS.find(([k]) => k === p.kind)?.[1]}</span>
+                    <div className="flex flex-wrap gap-3 text-xs">
+                      {p.linkedin_url && <a href={p.linkedin_url} target="_blank" rel="noreferrer" className="text-primary hover:underline">LinkedIn ↗</a>}
+                      {p.email && <span className="inline-flex items-center gap-1"><Mail className="size-3" />{p.email}</span>}
+                      {p.known && <span className="font-medium text-warn">Already in your contacts{p.known.contacted_at ? ` · contacted ${formatDate(p.known.contacted_at)}` : ""}</span>}
+                    </div>
+                  </div>
+                  <Button icon={UserPlus} disabled={full || !!p.known} loading={saving === p.name + p.role} onClick={() => add(p)}
+                    title={full ? "Max 3 people per job" : p.known ? "Already saved: don't write to the same person twice" : "Save this person"}>Add</Button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </Card>
   );
 }
 

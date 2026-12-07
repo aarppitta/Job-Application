@@ -10,7 +10,7 @@ from app.auth import current_profile
 from app.config import settings as app_config
 from app.database import get_db
 from app.defaults import user_settings
-from app.logic import ai, market, outreach
+from app.logic import ai, contact_finder, market, outreach
 from app.logic.analysis import analyze_job
 from app.logic.dedup import company_key
 from app.logic.interview import ANSWER_STRUCTURES, interview_prep
@@ -240,6 +240,9 @@ class ContactIn(BaseModel):
     relevance: str | None = None
     confidence: str = "Medium"
     notes: str | None = None
+    provider: str | None = None
+    provider_id: str | None = None
+    email_status: str | None = None
 
 
 @router.post("/jobs/{job_id}/contacts")
@@ -254,6 +257,62 @@ def add_contact(job_id: int, body: ContactIn, profile: Profile = Depends(current
                                  "(1 recruiter, 1 hiring manager, 1 referral). Remove one first.")
     c = OutreachContact(user_id=profile.user_id, job_id=job.id, **body.model_dump())
     db.add(c)
+    db.commit()
+    return contact_dict(c)
+
+
+class FinderIn(BaseModel):
+    domain: str | None = None   # the company's website, e.g. "isaraerospace.com" (guessed from the job when empty)
+
+
+def _norm(value: str | None) -> str:
+    return (value or "").lower().rstrip("/").replace("https://", "").replace("http://", "").replace("www.", "")
+
+
+@router.get("/contact-finder/status")
+def finder_status(profile: Profile = Depends(current_profile)):
+    """Which contact-finder keys are set on the server (never the keys themselves)."""
+    return contact_finder.status()
+
+
+@router.post("/jobs/{job_id}/find-people")
+def find_people(job_id: int, body: FinderIn, profile: Profile = Depends(current_profile), db: Session = Depends(get_db)):
+    """People at the job's company (recruiter, HR, engineering manager). Nothing is saved until you add someone."""
+    job = get_job(db, profile, job_id)
+    try:
+        result = contact_finder.find_people(job, body.domain)
+    except contact_finder.FinderError as e:
+        raise HTTPException(400, str(e))
+    known = db.query(OutreachContact).filter_by(user_id=profile.user_id).all()
+    for p in result["people"]:  # never write to the same person twice: show where you already have them
+        hit = next((c for c in known if (p["linkedin_url"] and _norm(c.linkedin_url) == _norm(p["linkedin_url"]))
+                    or (p["email"] and (c.email or "").lower() == p["email"].lower())
+                    or (c.name.lower() == p["name"].lower() and company_key(db.get(Job, c.job_id).company) == company_key(job.company))), None)
+        p["known"] = {"job_id": hit.job_id, "contact_id": hit.id, "contacted_at": hit.contacted_at.isoformat() if hit.contacted_at else None} if hit else None
+    if not result["domain"]:
+        result["errors"].append("Couldn't tell the company's website. Type it in (e.g. company.com) for better results.")
+    return result
+
+
+@router.post("/contacts/{contact_id}/find-email")
+def find_email(contact_id: int, body: FinderIn, profile: Profile = Depends(current_profile), db: Session = Depends(get_db)):
+    """Look up one saved person's work email (costs 1 free credit only when an email is found)."""
+    c = db.query(OutreachContact).filter_by(id=contact_id, user_id=profile.user_id).first()
+    if c is None:
+        raise HTTPException(404, "Contact not found.")
+    if c.email:
+        return contact_dict(c)
+    job = db.get(Job, c.job_id)
+    domain = contact_finder.clean_domain(body.domain) or contact_finder.guess_domain(job)
+    found = contact_finder.find_email(c, domain)
+    if not found.get("email"):
+        raise HTTPException(404, " ".join(found.get("errors") or ["No email found."]))
+    c.email, c.email_status = found["email"], found.get("email_status")
+    if found.get("linkedin_url") and not c.linkedin_url and "linkedin.com/" in found["linkedin_url"]:
+        c.linkedin_url = found["linkedin_url"]
+    if found.get("name") and "(" in c.name:
+        c.name = found["name"]
+    c.provider = c.provider or found.get("provider")
     db.commit()
     return contact_dict(c)
 

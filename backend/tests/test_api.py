@@ -542,3 +542,59 @@ def test_agency_matching_is_exact():
     from app.services.agencies import _key
     assert _key("ALTEN GmbH") == _key("Alten") == "alten"
     assert _key("Hays AG") == "hays" and _key("Haystack Software") != "hays"
+
+
+def test_contact_finder_waterfall_and_no_double_contact(client, monkeypatch):
+    """Apollo refuses (free account without work email) → Hunter answers; emails only on click; known people flagged."""
+    import httpx
+
+    from app.logic import contact_finder
+    calls = []
+
+    def fake(method):
+        def call(url, **kw):
+            calls.append(url)
+            req = httpx.Request(method, url)
+            if "apollo.io" in url:
+                return httpx.Response(403, json={"error": "not allowed"}, request=req)
+            if "domain-search" in url:
+                assert kw["params"]["domain"] == "muster-automation.de" and "api_key" in kw["params"]
+                return httpx.Response(200, request=req, json={"data": {"domain": "muster-automation.de", "emails": [
+                    {"value": None, "first_name": "Max", "last_name": "Bauer", "position": "Engineering Manager", "linkedin": None},
+                    {"value": "sarah.mueller@muster-automation.de", "first_name": "Sarah", "last_name": "Müller",
+                     "position": "Talent Acquisition Partner", "linkedin": "https://www.linkedin.com/in/sarah",
+                     "verification": {"status": "valid"}}]}})
+            if "email-finder" in url:
+                return httpx.Response(200, request=req, json={"data": {"email": "max.bauer@muster-automation.de",
+                                                                       "verification": {"status": "valid"}}})
+            raise AssertionError(url)
+        return call
+
+    monkeypatch.setattr(contact_finder.httpx, "get", fake("GET"))
+    monkeypatch.setattr(contact_finder.httpx, "post", fake("POST"))
+    monkeypatch.delenv("PROSPEO_API_KEY", raising=False)
+
+    job_id = client.post("/api/jobs/import", json={**JOB, "company_url": "https://www.muster-automation.de/karriere"}).json()["id"]
+    monkeypatch.delenv("APOLLO_API_KEY", raising=False)
+    monkeypatch.delenv("HUNTER_API_KEY", raising=False)
+    assert client.get("/api/contact-finder/status").json()["any"] is False
+    assert client.post(f"/api/jobs/{job_id}/find-people", json={}).status_code == 400          # no key yet: clear message
+
+    monkeypatch.setenv("APOLLO_API_KEY", "a-key")
+    monkeypatch.setenv("HUNTER_API_KEY", "h-key")
+    status = client.get("/api/contact-finder/status").json()
+    assert status == {"apollo": True, "hunter": True, "prospeo": False, "any": True} and "a-key" not in str(status)
+    r = client.post(f"/api/jobs/{job_id}/find-people", json={}).json()
+    assert r["provider"] == "hunter" and r["domain"] == "muster-automation.de" and "work email" in r["errors"][0]
+    assert [p["kind"] for p in r["people"]] == ["talent_acquisition", "hiring_manager"]           # HR first
+    sarah, max_ = r["people"]
+    saved = client.post(f"/api/jobs/{job_id}/contacts", json={**{k: sarah[k] for k in ("name", "role", "kind", "linkedin_url", "email",
+                                                                                       "email_status", "provider")}}).json()
+    assert saved["email"] == "sarah.mueller@muster-automation.de" and saved["provider"] == "hunter"
+    assert client.post(f"/api/jobs/{job_id}/find-people", json={}).json()["people"][0]["known"]["contact_id"] == saved["id"]
+
+    m = client.post(f"/api/jobs/{job_id}/contacts", json={k: max_[k] for k in ("name", "role", "kind", "provider")}).json()
+    found = client.post(f"/api/contacts/{m['id']}/find-email", json={}).json()                  # only now an email lookup
+    assert found["email"] == "max.bauer@muster-automation.de" and found["email_status"] == "valid"
+    assert client.get(f"/api/contacts/{m['id']}/message").json()["email_allowed"] is True
+    assert not any("mobile" in c or "phone" in c for c in calls)

@@ -205,6 +205,9 @@ class OutreachContact(Base):
     source_url: Mapped[str | None] = mapped_column(String(1000))  # where you found the person
     relevance: Mapped[str | None] = mapped_column(String(300))    # e.g. "recruits backend engineers in Berlin"
     confidence: Mapped[str] = mapped_column(String(10), default="Medium")
+    provider: Mapped[str | None] = mapped_column(String(20))       # apollo / hunter / prospeo when the contact finder found them
+    provider_id: Mapped[str | None] = mapped_column(String(100))   # that provider's person id (cheaper email lookup)
+    email_status: Mapped[str | None] = mapped_column(String(40))   # valid / accept_all / verified / score 90 ...
     contacted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     replied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     followed_up_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

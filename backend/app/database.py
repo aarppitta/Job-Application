@@ -56,6 +56,9 @@ NEW_COLUMNS = [
     # 2026-10-23 CV redesign: key highlights + availability line
     "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS highlights JSON DEFAULT '[]', ADD COLUMN IF NOT EXISTS availability VARCHAR(200)",
     "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS career_breaks JSON DEFAULT '[]'",
+    # 2026-12-07 contact finder (Apollo / Hunter / Prospeo)
+    "ALTER TABLE outreach_contacts ADD COLUMN IF NOT EXISTS provider VARCHAR(20), ADD COLUMN IF NOT EXISTS provider_id VARCHAR(100),"
+    " ADD COLUMN IF NOT EXISTS email_status VARCHAR(40)",
 ]
 
 
