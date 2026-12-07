@@ -314,3 +314,19 @@ def test_cv_timeline_shows_career_breaks_between_jobs():
     order = [i for i, line in enumerate(lines) if line.startswith(("04/2026", "12/2025", "08/2025", "12/2024", "07/2023"))]
     assert [lines[i][:7] for i in order] == ["04/2026", "12/2025", "08/2025", "12/2024", "07/2023"]
     assert "12/2024 – 08/2025\tCareer break — relocation from London, UK to India (04/2025)" in lines
+
+
+def test_english_only_filter_and_remote_places_for_new_sources():
+    from app import sources
+    en = "<p>We are looking for a Python developer to join our team. You will work with our engineers and the product team " \
+         "to build APIs. Your experience with FastAPI and PostgreSQL will help us to grow. We offer a great team and you will " \
+         "learn a lot with us, for the long term, and the role is for you if you enjoy the work of a small team.</p>"
+    de = "<p>Wir suchen für unser Team einen Python Entwickler (m/w/d). Sie arbeiten mit unseren Kunden und der IT zusammen " \
+         "und entwickeln die Software für die Produktion, sowie die Schnittstellen zur Datenbank und das Monitoring.</p>"
+    assert sources.is_english(en) and not sources.is_english(de)
+    assert sources.GERMAN_TITLE.search("Softwareentwickler (m/w/d)") and not sources.GERMAN_TITLE.search("Backend Engineer (m/f/d)")
+    assert sources._remote_label(sources._split_places("Europe, EMEA, Germany, European timezones")) == "Remote (Germany)"
+    assert sources._remote_label(sources._split_places("Time zone: CET (+/- 3 hours)")) == "Remote (Europe)"
+    assert sources._remote_label(sources._split_places("US Only")) is None
+    for name in ("eures", "bundesagentur", "remotive", "remoteok", "jobicy", "workingnomads"):
+        assert name in sources.SOURCES

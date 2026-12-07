@@ -37,17 +37,19 @@ _cache: dict[str, tuple[float, httpx.Response | None]] = {}
 CACHE_SECONDS = 20 * 60  # a company's job list is downloaded at most every 20 minutes
 
 
-def get_cached(source: str, url: str, params: dict | None = None, json_body: dict | None = None) -> httpx.Response | None:
+def get_cached(source: str, url: str, params: dict | None = None, json_body: dict | None = None,
+               headers: dict | None = None) -> httpx.Response | None:
     """Same as get(), but reuses the answer for 20 minutes (one download per company, not one per keyword)."""
     key = url + str(sorted((params or {}).items())) + json.dumps(json_body, sort_keys=True)
     if key in _cache and time.monotonic() - _cache[key][0] < CACHE_SECONDS:
         return _cache[key][1]
-    response = get(source, url, params, json_body)
+    response = get(source, url, params, json_body, headers)
     _cache[key] = (time.monotonic(), response)
     return response
 
 
-def get(source: str, url: str, params: dict | None = None, json_body: dict | None = None) -> httpx.Response | None:
+def get(source: str, url: str, params: dict | None = None, json_body: dict | None = None,
+        headers: dict | None = None) -> httpx.Response | None:
     """Polite GET (POST when json_body is given: some job APIs search by POST). None if missing or keeps failing."""
     for attempt in range(4):
         wait = 1.0 - (time.monotonic() - _last_request.get(source, 0))
@@ -56,7 +58,7 @@ def get(source: str, url: str, params: dict | None = None, json_body: dict | Non
         _last_request[source] = time.monotonic()
         try:
             r = httpx.request("POST" if json_body is not None else "GET", url, params=params, json=json_body, timeout=40,
-                              follow_redirects=True, headers={"User-Agent": USER_AGENT})
+                              follow_redirects=True, headers={"User-Agent": USER_AGENT, **(headers or {})})
         except httpx.HTTPError:
             time.sleep(2 ** attempt)
             continue
@@ -706,6 +708,147 @@ def remoteboard(query: str, _companies: list[str]) -> list[dict]:
     return jobs
 
 
+# ------------------------------------------------------------------ Public job databases + more remote boards (2026-12-07)
+# EURES (official EU job portal, public search API used by its own website) and the Bundesagentur für Arbeit
+# Jobbörse (Germany's largest job database; public API, clientId "jobboerse-jobsuche"). Most of their jobs are
+# written in the local language, so only English-language postings are kept (the rest would just fill the database).
+# Remote boards: Remotive (public API, one category feed), Remote OK (public API, links back to Remote OK),
+# Jobicy (public API, Europe + anywhere), Working Nomads (public API). Every job links to the original page.
+EURES_COUNTRIES = {"de": "Germany", "ie": "Ireland", "nl": "Netherlands", "lu": "Luxembourg", "be": "Belgium", "pl": "Poland"}
+_GERMAN_WORDS = re.compile(r"\b(und|wir|für|mit|sie|ihre|deine|dein|unser|unsere|bei|eine|einen|der|die|das|zur|zum|oder|sowie)\b", re.I)
+_ENGLISH_WORDS = re.compile(r"\b(and|the|with|you|your|our|we|for|will|team|experience|of|to)\b", re.I)
+GERMAN_TITLE = re.compile(r"entwickl|ingenieur|mitarbeiter|informatiker|berater|leiter|techniker|sachbearbeit|werkstudent|"
+                          r"ausbildung|praktik|kaufm|fachkraft|referent|elektron|monteur|meister|\(m/w/d\)|\(w/m/d\)|\(d/w/m\)|"
+                          r"\(w/d/m\)|\(m/w/x\)|\(w/m/x\)", re.I)
+
+
+def is_english(text: str) -> bool:
+    """True when a job text is written in English (not German / Dutch / Polish / French)."""
+    t = html_to_text(text or "")[:3000]
+    en, de = len(_ENGLISH_WORDS.findall(t)), len(_GERMAN_WORDS.findall(t))
+    dutch_polish_french = len(re.findall(r"\b(het|een|voor|wij|jij|oraz|jest|nous|vous|avec|pour)\b", t, re.I))
+    return en >= 15 and en > 2 * (de + dutch_polish_french)
+
+
+def eures(query: str, _companies: list[str]) -> list[dict]:
+    """EURES: jobs from the last week in Germany, Ireland, Netherlands, Luxembourg, Belgium and Poland, English only."""
+    # TITLE + BEST_MATCH: searching everywhere / newest first returns mostly unrelated Belgian ads
+    body = {"resultsPerPage": 50, "page": 1, "sortSearch": "BEST_MATCH",
+            "keywords": [{"keyword": "software developer" if query == "*" else query, "specificSearchCode": "TITLE"}],
+            "publicationPeriod": "LAST_WEEK", "occupationUris": [], "skillUris": [], "requiredExperienceCodes": [],
+            "positionScheduleCodes": [], "sectorCodes": [], "educationAndQualificationLevelCodes": [], "positionOfferingCodes": [],
+            "locationCodes": list(EURES_COUNTRIES), "euresFlagCodes": [], "otherBenefitsCodes": [], "requiredLanguages": [],
+            "minNumberPost": None, "sessionId": "job-application", "userPreferredLanguage": None, "requestLanguage": "en"}
+    r = get_cached("eures", "https://europa.eu/eures/api/jv-searchengine/public/jv-search/search", json_body=body,
+                   headers={"Accept": "application/json"})
+    jobs = []
+    for j in (r.json().get("jvs", []) if r else []):
+        text = j.get("description") or ""
+        if not (is_english(text) and matches(query, j.get("title", ""), html_to_text(text))):
+            continue
+        codes = [c.lower() for c in (j.get("locationMap") or {})]
+        country = next((EURES_COUNTRIES[c] for c in codes if c in EURES_COUNTRIES), None)
+        if not country:
+            continue
+        url = f"https://europa.eu/eures/portal/jv-se/jv-details/{j['id']}?lang=en"
+        jobs.append({"source": "eures", "title": j["title"], "company": (j.get("employer") or {}).get("name") or "Unknown",
+                     "description": text, "location": country, "source_url": url, "application_url": url,
+                     "posted_at": parse_date(int(j["creationDate"])) if str(j.get("creationDate", "")).isdigit() else None})
+    return jobs
+
+
+BA_API = "https://rest.arbeitsagentur.de/jobboerse/jobsuche-service"
+BA_HEADERS = {"X-API-Key": "jobboerse-jobsuche"}
+BA_DETAILS_PER_QUERY = 15
+
+
+def bundesagentur(query: str, _companies: list[str]) -> list[dict]:
+    """Bundesagentur für Arbeit Jobbörse (Germany): jobs of the last 14 days; only English titles are opened, and only
+    English job texts are kept."""
+    import base64
+    r = get_cached("bundesagentur", f"{BA_API}/pc/v6/app/jobs", headers=BA_HEADERS, params={
+        "was": "Software Developer" if query == "*" else query, "size": 50, "veroeffentlichtseit": 14, "angebotsart": 1})
+    jobs, opened = [], 0
+    for j in (r.json().get("ergebnisliste", []) if r else []):
+        title, ref = j.get("stellenangebotsTitel") or "", j.get("referenznummer") or j.get("refnr")
+        if not ref or GERMAN_TITLE.search(title) or not matches(query, title, ""):
+            continue
+        if opened >= BA_DETAILS_PER_QUERY:
+            break
+        opened += 1
+        d = get_cached("bundesagentur", f"{BA_API}/pc/v4/jobdetails/{base64.b64encode(ref.encode()).decode()}", headers=BA_HEADERS)
+        detail = d.json() if d else {}
+        text = detail.get("stellenangebotsBeschreibung") or ""
+        if not is_english(text):
+            continue
+        place = ((j.get("stellenlokationen") or [{}])[0].get("adresse") or {}).get("ort") or ""
+        page = f"https://www.arbeitsagentur.de/jobsuche/jobdetail/{ref}"
+        jobs.append({"source": "bundesagentur", "title": title, "company": j.get("firma") or detail.get("firma") or "Unknown",
+                     "description": text, "location": f"{place}, Germany" if place else "Germany", "source_url": page,
+                     "application_url": detail.get("externeURL") or detail.get("allianzpartnerUrl") or page,
+                     "posted_at": parse_date(j.get("datumErsteVeroeffentlichung") or detail.get("datumErsteVeroeffentlichung"))})
+    return jobs
+
+
+def _split_places(text: str | None) -> list[str]:
+    return [p for p in re.split(r"[,/;|]| or ", text or "") if p.strip()]
+
+
+def remotive(query: str, _companies: list[str]) -> list[dict]:
+    """remotive.com public API: the software-development category (one download, cached), filtered here."""
+    r = get_cached("remotive", "https://remotive.com/api/remote-jobs", {"category": "software-dev"})
+    jobs = []
+    for j in (r.json().get("jobs", []) if r else []):
+        place = _remote_label(_split_places(j.get("candidate_required_location")))
+        if place and matches(query, j.get("title", ""), html_to_text(j.get("description") or "")):
+            jobs.append({"source": "remotive", "title": j["title"], "company": j.get("company_name") or "Unknown",
+                         "description": j.get("description") or "", "location": place, "source_url": j.get("url"),
+                         "application_url": j.get("url"), "posted_at": parse_date(j.get("publication_date"))})
+    return jobs
+
+
+def remoteok(query: str, _companies: list[str]) -> list[dict]:
+    """remoteok.com public API (their terms: link back to Remote OK, which source_url does)."""
+    r = get_cached("remoteok", "https://remoteok.com/api")
+    jobs = []
+    for j in (r.json()[1:] if r else []):
+        if not isinstance(j, dict) or not j.get("position"):
+            continue
+        place = _remote_label(_split_places(j.get("location")))
+        if place and matches(query, j["position"], html_to_text(j.get("description") or "")):
+            jobs.append({"source": "remoteok", "title": j["position"], "company": j.get("company") or "Unknown",
+                         "description": j.get("description") or "", "location": place, "source_url": j.get("url"),
+                         "application_url": j.get("apply_url") or j.get("url"), "posted_at": parse_date(j.get("date"))})
+    return jobs
+
+
+def jobicy(query: str, _companies: list[str]) -> list[dict]:
+    """jobicy.com public API: remote jobs open to Europe or anywhere (credited and linked to the original job)."""
+    jobs = []
+    for geo in ("europe", "anywhere"):
+        r = get_cached("jobicy", "https://jobicy.com/api/jobs", {"geo": geo, "count": 50})
+        for j in (r.json().get("jobs", []) if r else []):
+            place = _remote_label(_split_places(j.get("jobGeo")))
+            if place and matches(query, j.get("jobTitle", ""), html_to_text(j.get("jobDescription") or "")):
+                jobs.append({"source": "jobicy", "title": html.unescape(j["jobTitle"]), "company": j.get("companyName") or "Unknown",
+                             "description": j.get("jobDescription") or j.get("jobExcerpt") or "", "location": place,
+                             "source_url": j.get("url"), "application_url": j.get("url"), "posted_at": parse_date(j.get("pubDate"))})
+    return jobs
+
+
+def workingnomads(query: str, _companies: list[str]) -> list[dict]:
+    """workingnomads.com public API (latest remote jobs), filtered by role and region."""
+    r = get_cached("workingnomads", "https://www.workingnomads.com/api/exposed_jobs/")
+    jobs = []
+    for j in (r.json() if r else []):
+        place = _remote_label(_split_places(j.get("location")))
+        if place and matches(query, j.get("title", ""), html_to_text(j.get("description") or "")):
+            jobs.append({"source": "workingnomads", "title": j["title"], "company": j.get("company_name") or "Unknown",
+                         "description": j.get("description") or "", "location": place, "source_url": j.get("url"),
+                         "application_url": j.get("url"), "posted_at": parse_date(j.get("pub_date"))})
+    return jobs
+
+
 # ------------------------------------------------------------------ Demo (fictional, for trying the app)
 
 DEMO_JOBS = [
@@ -760,6 +903,12 @@ SOURCES = {
     "berlinstartupjobs": (berlinstartupjobs, None),
     "munichstartup": (munichstartup, None),
     "startupcityhamburg": (startupcityhamburg, None),
+    "eures": (eures, None),
+    "bundesagentur": (bundesagentur, None),
+    "remotive": (remotive, None),
+    "remoteok": (remoteok, None),
+    "jobicy": (jobicy, None),
+    "workingnomads": (workingnomads, None),
     "demo": (demo, None),
 }
 

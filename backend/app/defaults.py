@@ -158,7 +158,8 @@ DEFAULT_SETTINGS = {
     "daily_start_time": "08:00",      # ...at this time (computer's local time), as long as the backend is running
     "sources": ["greenhouse", "lever", "smartrecruiters", "personio", "ashby", "workday", "amazon", "recruiters",
                 "himalayas", "weworkremotely", "workremotely_eu", "openjobseu", "remoteboard", "arbeitnow",
-                "berlinstartupjobs", "munichstartup", "startupcityhamburg"],
+                "berlinstartupjobs", "munichstartup", "startupcityhamburg", "eures", "bundesagentur", "remotive", "remoteok",
+                "jobicy", "workingnomads"],
     # Job roles to search for. JOB_KEYWORDS in .env replaces this list on another computer.
     "search_queries": [k.strip() for k in settings.job_keywords.split(",") if k.strip()] or [
         # industrial / OT first (the CV's focus), then Python backend, full stack and general software roles
